@@ -1,5 +1,6 @@
 import * as api from "./api";
-import type { City, District, Clinic, Hospital } from "./api";
+import type { City, District, Clinic, Gender, Hospital } from "./api";
+import { filterAppointmentsBySelection, getAvailableSlotEntries } from "./booking-utils";
 import { isDebugMode, isCsvLoggingEnabled } from "./config";
 import { displayAvailableAppointments, displayBookingSuccess, displayDebugBooking, displaySearchStatus } from "./display";
 import { logAvailableDoctors } from "./logger";
@@ -12,6 +13,7 @@ let attemptCount = 0;
 export async function bookDoctorSlot(
   token: string,
   city: City,
+  gender: Gender,
   clinic: Clinic,
   targetHospital: Hospital
 ): Promise<boolean> {
@@ -19,7 +21,7 @@ export async function bookDoctorSlot(
     const doctorData = await api.searchDoctors(
       token,
       city.value,
-      "F",
+      gender,
       clinic.value,
       targetHospital.kurum.mhrsKurumId,
       targetHospital.hekim.mhrsHekimId
@@ -30,23 +32,7 @@ export async function bookDoctorSlot(
     if (availableDoctors.length === 0) return false;
 
     for (const doctor of availableDoctors) {
-      if (!doctor.hekimSlotList?.[0]?.muayeneYeriSlotList?.[0]?.saatSlotList) continue;
-
-      const hours = doctor.hekimSlotList[0].muayeneYeriSlotList[0].saatSlotList.filter(
-        (h) => h.bos === true
-      );
-
-      const slotList: Array<{ bos: boolean; slot: { id: number; fkCetvelId: number; baslangicZamani: string; bitisZamani: string } }> = [];
-
-      for (const hour of hours) {
-        if (hour.slotList) {
-          for (const s of Object.values(hour.slotList || {})) {
-            slotList.push(s as typeof slotList[number]);
-          }
-        }
-      }
-
-      const availableSlots = slotList.filter((a) => a.bos === true);
+      const availableSlots = getAvailableSlotEntries(doctor);
 
       if (availableSlots.length > 0) {
         const slotToTake = availableSlots[0].slot;
@@ -94,6 +80,7 @@ export async function checkAndBook(
   token: string,
   city: City,
   district: District | "f",
+  gender: Gender,
   clinic: Clinic,
   startDate: string,
   endDate: string,
@@ -117,7 +104,7 @@ export async function checkAndBook(
       token,
       city.value,
       district === "f" ? -1 : district.value,
-      "F",
+      gender,
       clinic.value,
       startDate,
       endDate
@@ -130,7 +117,7 @@ export async function checkAndBook(
     }
 
     // Sort by earliest available time
-    let sortedHospitals = appointmentData.hastane.sort(
+    let sortedHospitals = [...appointmentData.hastane].sort(
       (a, b) =>
         new Date(a.baslangicZamani).getTime() -
         new Date(b.baslangicZamani).getTime()
@@ -141,39 +128,36 @@ export async function checkAndBook(
       logAvailableDoctors(sortedHospitals);
     }
 
-    // Always show currently available doctors
-    displayAvailableAppointments(sortedHospitals);
+    const selection = filterAppointmentsBySelection(
+      sortedHospitals,
+      selectedHospitalId,
+      selectedDoctorId
+    );
 
-    // Filter by selected hospital
-    if (selectedHospitalId !== null) {
-      const filtered = sortedHospitals.filter(
-        (h) => h.kurum.mhrsKurumId === selectedHospitalId
-      );
-      if (filtered.length > 0) {
-        sortedHospitals = filtered;
-      }
+    if (selection.failure === "hospital") {
+      attemptCount++;
+      displaySearchStatus(attemptCount, "Seçilen hastane için randevu yok (bekleniyor...)");
+      return false;
     }
 
-    // Filter by selected doctor
+    if (selection.failure === "doctor") {
+      attemptCount++;
+      displaySearchStatus(attemptCount, "Seçilen hekim için randevu yok (bekleniyor...)");
+      return false;
+    }
+
+    sortedHospitals = selection.hospitals;
+    // Show only appointments that satisfy the user's explicit selection.
+    displayAvailableAppointments(sortedHospitals);
     if (selectedDoctorId !== null) {
-      const filtered = sortedHospitals.filter(
-        (h) => h.hekim.mhrsHekimId === selectedDoctorId
-      );
-      if (filtered.length > 0) {
-        sortedHospitals = filtered;
-        console.log(`📌 Seçilen hekim için randevu bulundu!`);
-      } else {
-        attemptCount++;
-        displaySearchStatus(attemptCount, "Seçilen hekim için randevu yok (bekleniyor...)");
-        return false;
-      }
+      console.log(`📌 Seçilen hekim için randevu bulundu!`);
     }
 
     // Book the appointment
     const targetHospital = sortedHospitals[0];
     console.log(`\n📌 Randevu alınıyor: Dr. ${targetHospital.hekim.ad} ${targetHospital.hekim.soyad}`);
 
-    const booked = await bookDoctorSlot(token, city, clinic, targetHospital);
+    const booked = await bookDoctorSlot(token, city, gender, clinic, targetHospital);
 
     if (booked) {
       return true; // Exit loop

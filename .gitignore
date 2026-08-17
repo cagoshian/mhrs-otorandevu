@@ -3,3 +3,4 @@
 bun.lock
 .env
 /logs
+.DS_Store

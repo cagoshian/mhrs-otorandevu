@@ -1,16 +1,17 @@
 import promptSync from "prompt-sync";
 import moment from "moment";
+import type { Gender } from "./api";
 
 const prompt = promptSync({ sigint: true });
 
 /**
  * Get value from environment variable or prompt user.
- * Masks password values in output.
+ * Masks credential values in output.
  */
 export function getEnvOrPrompt(envKey: string, promptText: string): string {
   const envValue = process.env[envKey];
   if (envValue) {
-    const displayValue = envKey === "SIFRE" ? "***" : envValue;
+    const displayValue = isSensitiveEnvKey(envKey) ? "[REDACTED]" : envValue;
     console.log(`📌 [ENV] ${envKey} = ${displayValue}`);
     return envValue;
   }
@@ -28,7 +29,7 @@ export function promptWithRetry<T>(
   while (true) {
     const input = prompt(promptText);
     
-    if (input.toLowerCase() === "q") {
+    if (input.trim().toLowerCase() === "q") {
       console.log("Çıkış yapılıyor...");
       return null;
     }
@@ -57,11 +58,12 @@ export function getEnvOrPromptWithRetry<T>(
   if (envValue) {
     const result = validator(envValue);
     if (result !== null) {
-      const displayValue = envKey === "SIFRE" ? "***" : envValue;
+      const displayValue = isSensitiveEnvKey(envKey) ? "[REDACTED]" : envValue;
       console.log(`📌 [ENV] ${envKey} = ${displayValue}`);
       return result;
     }
-    console.log(`⚠️ [ENV] ${envKey} geçersiz değer: ${envValue}`);
+    const displayValue = isSensitiveEnvKey(envKey) ? "[REDACTED]" : envValue;
+    console.log(`⚠️ [ENV] ${envKey} geçersiz değer: ${displayValue}`);
   }
 
   return promptWithRetry(promptText, validator, errorMessage);
@@ -81,16 +83,16 @@ export function parseDate(input: string, isEndDate: boolean = false): string | n
   }
   
   // Relative days: +5, +10, etc.
-  if (lower.startsWith("+")) {
-    const days = parseInt(lower.substring(1), 10);
-    if (!isNaN(days) && days >= 1 && days <= 30) {
+  if (/^\+\d+$/.test(lower)) {
+    const days = Number(lower.substring(1));
+    if (days >= 1 && days <= 30) {
       return moment().add(days, "days").format("YYYY-MM-DD HH:mm:ss");
     }
     return null;
   }
   
   // Specific date: DD.MM.YYYY
-  const parsed = moment(input, "DD.MM.YYYY", true);
+  const parsed = moment(lower, "DD.MM.YYYY", true);
   if (parsed.isValid()) {
     // For end date, set to end of day
     if (isEndDate) {
@@ -107,12 +109,33 @@ export function parseDate(input: string, isEndDate: boolean = false): string | n
  */
 export function validateNumberInRange(min: number, max: number) {
   return (input: string): number | null => {
-    const num = parseInt(input, 10);
-    if (isNaN(num) || num < min || num > max) {
+    const normalized = input.trim();
+    if (!/^\d+$/.test(normalized)) {
+      return null;
+    }
+
+    const num = Number(normalized);
+    if (num < min || num > max) {
       return null;
     }
     return num;
   };
+}
+
+/** Empty gender input means no gender preference. */
+export function validateGender(input: string): Gender | null {
+  const gender = input.trim().toUpperCase();
+  if (gender === "") {
+    return "F";
+  }
+  if (gender === "E" || gender === "K" || gender === "F") {
+    return gender;
+  }
+  return null;
+}
+
+function isSensitiveEnvKey(envKey: string): boolean {
+  return envKey === "TC_KIMLIK" || envKey === "SIFRE";
 }
 
 /**

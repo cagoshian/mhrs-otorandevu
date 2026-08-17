@@ -5,6 +5,8 @@
   "main": "src/index.ts",
   "scripts": {
     "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "check": "bun run typecheck && bun test",
     "start": "bun run src/index.ts",
     "dev": "bun run --watch src/index.ts"
   },

@@ -1,58 +1,90 @@
 import axios from "axios";
 
-// Debug mode configuration
+const API_BASE_URL = "https://prd.mhrs.gov.tr/api";
 const DEBUG = process.env.DEBUG === "true";
+const SENSITIVE_DEBUG_KEY = /jwt|token|password|parola|sifre|authorization|tckimlik|kimlik|kullanici|username|userid/i;
+
+type JsonObject = Record<string, unknown>;
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Redact credentials and bearer tokens before anything reaches the console. */
+export function redactDebugData(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(redactDebugData);
+  }
+
+  if (!isJsonObject(value)) {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [
+      key,
+      SENSITIVE_DEBUG_KEY.test(key) ? "[REDACTED]" : redactDebugData(entry),
+    ])
+  );
+}
+
+function parseDebugValue(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function logDebugData(label: string, value: unknown): void {
+  const parsed = parseDebugValue(value);
+  const safeValue = typeof parsed === "string" ? "[REDACTED_TEXT]" : redactDebugData(parsed);
+  const redacted = JSON.stringify(safeValue, null, 2) ?? "undefined";
+  const suffix = redacted.length > 500 ? "..." : "";
+  console.log(`${label}: ${redacted.slice(0, 500)}${suffix}`);
+}
 
 if (DEBUG) {
   console.log("[DEBUG] Debug mode enabled - API requests/responses will be logged");
-  
-  // Request interceptor
+
   axios.interceptors.request.use(
     (config) => {
-      console.log("\n[DEBUG] ➡️  REQUEST");
+      console.log("\n[DEBUG] ➡️ REQUEST");
       console.log(`[DEBUG] Method: ${config.method?.toUpperCase()}`);
       console.log(`[DEBUG] URL: ${config.url}`);
-      if (config.data) {
-        try {
-          const data = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
-          // Mask sensitive data
-          const maskedData = { ...data };
-          if (maskedData.parola) maskedData.parola = "***MASKED***";
-          if (maskedData.kullaniciAdi) maskedData.kullaniciAdi = maskedData.kullaniciAdi.slice(0, 3) + "***";
-          console.log(`[DEBUG] Body: ${JSON.stringify(maskedData, null, 2)}`);
-        } catch {
-          console.log(`[DEBUG] Body: ${config.data}`);
-        }
+      if (config.data !== undefined) {
+        logDebugData("[DEBUG] Body", config.data);
       }
       return config;
     },
-    (error) => {
-      console.log("[DEBUG] ❌ REQUEST ERROR:", error.message);
+    (error: unknown) => {
+      console.log("[DEBUG] ❌ REQUEST ERROR:", error instanceof Error ? error.message : error);
       return Promise.reject(error);
     }
   );
 
-  // Response interceptor
   axios.interceptors.response.use(
     (response) => {
-      console.log("\n[DEBUG] ⬅️  RESPONSE");
+      console.log("\n[DEBUG] ⬅️ RESPONSE");
       console.log(`[DEBUG] Status: ${response.status} ${response.statusText}`);
       console.log(`[DEBUG] URL: ${response.config.url}`);
-      // Log response data (truncated for large responses)
-      const dataStr = JSON.stringify(response.data, null, 2);
-      if (dataStr.length > 500) {
-        console.log(`[DEBUG] Data (truncated): ${dataStr.slice(0, 500)}...`);
-      } else {
-        console.log(`[DEBUG] Data: ${dataStr}`);
-      }
+      logDebugData("[DEBUG] Data", response.data);
       return response;
     },
-    (error) => {
+    (error: unknown) => {
       console.log("\n[DEBUG] ❌ RESPONSE ERROR");
-      console.log(`[DEBUG] Status: ${error.response?.status || "N/A"}`);
-      console.log(`[DEBUG] Message: ${error.message}`);
-      if (error.response?.data) {
-        console.log(`[DEBUG] Error Data: ${JSON.stringify(error.response.data, null, 2)}`);
+      if (axios.isAxiosError(error)) {
+        console.log(`[DEBUG] Status: ${error.response?.status ?? "N/A"}`);
+        console.log(`[DEBUG] Message: ${error.message}`);
+        if (error.response?.data !== undefined) {
+          logDebugData("[DEBUG] Error Data", error.response.data);
+        }
+      } else {
+        console.log(`[DEBUG] Message: ${error instanceof Error ? error.message : error}`);
       }
       return Promise.reject(error);
     }
@@ -76,26 +108,7 @@ export function simplifyString(sentence: string): string {
   return newStr.toLowerCase().replace(/\s/g, "");
 }
 
-// Interfaces for API Responses
-interface LoginResponse {
-  data: {
-    jwt: string;
-    kullaniciAdi: string;
-    kullaniciSoyadi: string;
-  };
-}
-
-interface Appointment {
-  mhrsKlinikAdi: string;
-  randevuKayitDurumu: {
-    val: number;
-  };
-  // Add other fields as needed
-}
-
-interface AppointmentsResponse {
-  aktifRandevuDtoList: Appointment[];
-}
+export type Gender = "E" | "K" | "F";
 
 export interface City {
   value: number;
@@ -127,34 +140,39 @@ export interface Hospital {
   };
 }
 
-interface SearchResponse {
+export interface SearchResponse {
   hastane: Hospital[];
 }
 
-interface Slot {
+export interface AppointmentSlot {
   id: number;
   fkCetvelId: number;
   baslangicZamani: string;
   bitisZamani: string;
-  bos: boolean;
-  slot: Slot; // Nested slot object structure seems to be what was used
 }
 
-interface DoctorSlot {
-  muayeneYeriSlotList: {
-    saatSlotList: {
-      bos: boolean;
-      slotList: Record<string, Slot>;
-    }[];
+export interface SlotEntry {
+  bos: boolean;
+  slot: AppointmentSlot;
+}
+
+export interface DoctorHour {
+  bos: boolean;
+  slotList?: Record<string, SlotEntry> | SlotEntry[];
+}
+
+export interface DoctorSlot {
+  muayeneYeriSlotList?: {
+    saatSlotList?: DoctorHour[];
   }[];
 }
 
-interface DoctorData {
+export interface DoctorData {
   kalanKullanim: number;
-  hekimSlotList: DoctorSlot[];
+  hekimSlotList?: DoctorSlot[];
 }
 
-interface AppointmentResponse {
+export interface AppointmentResponse {
   hekim: {
     ad: string;
     soyad: string;
@@ -172,69 +190,88 @@ interface AppointmentResponse {
   };
 }
 
-export async function login(tckimlik: string, sifre: string): Promise<LoginResponse> {
-  const data = JSON.stringify({
-    kullaniciAdi: tckimlik,
-    parola: sifre,
-    islemKanali: "VATANDAS_WEB",
-    girisTipi: "PAROLA",
-  });
+interface LoginResponse {
+  data: {
+    jwt: string;
+    kullaniciAdi: string;
+    kullaniciSoyadi: string;
+  };
+}
 
-  const config = {
+interface Appointment {
+  mhrsKlinikAdi: string;
+  randevuKayitDurumu: {
+    val: number;
+  };
+}
+
+interface AppointmentsResponse {
+  aktifRandevuDtoList: Appointment[];
+}
+
+export interface HospitalOption {
+  value: number;
+  text: string;
+  children: HospitalOption[];
+}
+
+export interface DoctorOption {
+  value: number;
+  text: string;
+  children: DoctorOption[];
+}
+
+function publicConfig() {
+  return {
     headers: {
       "Content-Type": "application/json",
     },
   };
+}
 
+function authConfig(token: string) {
+  return {
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: token,
+    },
+  };
+}
+
+export async function login(tckimlik: string, sifre: string): Promise<LoginResponse> {
   const response = await axios.post<LoginResponse>(
-    "https://prd.mhrs.gov.tr/api/vatandas/login",
-    data,
-    config
+    `${API_BASE_URL}/vatandas/login`,
+    {
+      kullaniciAdi: tckimlik,
+      parola: sifre,
+      islemKanali: "VATANDAS_WEB",
+      girisTipi: "PAROLA",
+    },
+    publicConfig()
   );
   return response.data;
 }
 
 export async function getUserAppointments(token: string): Promise<AppointmentsResponse> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<{ data: AppointmentsResponse }>(
-    "https://prd.mhrs.gov.tr/api/kurum/randevu/randevu-gecmisi",
-    config
+    `${API_BASE_URL}/kurum/randevu/randevu-gecmisi`,
+    authConfig(token)
   );
   return response.data.data;
 }
 
 export async function getCities(token: string): Promise<City[]> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<City[]>(
-    "https://prd.mhrs.gov.tr/api/yonetim/genel/il/selectinput-tree",
-    config
+    `${API_BASE_URL}/yonetim/genel/il/selectinput-tree`,
+    authConfig(token)
   );
   return response.data;
 }
 
 export async function getDistricts(token: string, cityPlate: number): Promise<District[]> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<District[]>(
-    `https://prd.mhrs.gov.tr/api/yonetim/genel/ilce/selectinput/${cityPlate}`,
-    config
+    `${API_BASE_URL}/yonetim/genel/ilce/selectinput/${cityPlate}`,
+    authConfig(token)
   );
   return response.data;
 }
@@ -244,24 +281,11 @@ export async function getClinics(
   cityPlate: number,
   districtId: number
 ): Promise<Clinic[]> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<{ data: Clinic[] }>(
-    `https://prd.mhrs.gov.tr/api/kurum/kurum/kurum-klinik/il/${cityPlate}/ilce/${districtId}/kurum/-1/aksiyon/200/select-input`,
-    config
+    `${API_BASE_URL}/kurum/kurum/kurum-klinik/il/${cityPlate}/ilce/${districtId}/kurum/-1/aksiyon/200/select-input`,
+    authConfig(token)
   );
   return response.data.data;
-}
-
-export interface HospitalOption {
-  value: number;
-  text: string;
-  children: HospitalOption[];
 }
 
 export async function getHospitals(
@@ -270,24 +294,11 @@ export async function getHospitals(
   districtId: number,
   clinicId: number
 ): Promise<HospitalOption[]> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<{ data: HospitalOption[] }>(
-    `https://prd.mhrs.gov.tr/api/kurum/kurum/kurum-klinik/il/${cityPlate}/ilce/${districtId}/kurum/-1/klinik/${clinicId}/ana-kurum/select-input`,
-    config
+    `${API_BASE_URL}/kurum/kurum/kurum-klinik/il/${cityPlate}/ilce/${districtId}/kurum/-1/klinik/${clinicId}/ana-kurum/select-input`,
+    authConfig(token)
   );
   return response.data.data;
-}
-
-export interface DoctorOption {
-  value: number; // mhrsHekimId
-  text: string;  // Doctor name
-  children: DoctorOption[];
 }
 
 export async function getDoctorsList(
@@ -295,16 +306,9 @@ export async function getDoctorsList(
   hospitalId: number,
   clinicId: number
 ): Promise<DoctorOption[]> {
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.get<{ data: DoctorOption[] }>(
-    `https://prd.mhrs.gov.tr/api/kurum/hekim/hekim-klinik/hekim-select-input/anakurum/${hospitalId}/kurum/-1/klinik/${clinicId}`,
-    config
+    `${API_BASE_URL}/kurum/hekim/hekim-klinik/hekim-select-input/anakurum/${hospitalId}/kurum/-1/klinik/${clinicId}`,
+    authConfig(token)
   );
   return response.data.data;
 }
@@ -313,38 +317,29 @@ export async function searchAppointments(
   token: string,
   cityPlate: number,
   districtId: number,
-  gender: string,
+  gender: Gender,
   clinicId: number,
   startTime: string,
   endTime: string
 ): Promise<SearchResponse> {
-  const data = JSON.stringify({
-    aksiyonId: "200",
-    cinsiyet: gender,
-    mhrsHekimId: -1,
-    mhrsIlId: cityPlate,
-    mhrsIlceId: districtId,
-    mhrsKlinikId: clinicId,
-    mhrsKurumId: -1,
-    muayeneYeriId: -1,
-    tumRandevular: false,
-    ekRandevu: true,
-    randevuZamaniList: [],
-    baslangicZamani: startTime,
-    bitisZamani: endTime,
-  });
-
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.post<{ data: SearchResponse }>(
-    "https://prd.mhrs.gov.tr/api/kurum-rss/randevu/slot-sorgulama/arama",
-    data,
-    config
+    `${API_BASE_URL}/kurum-rss/randevu/slot-sorgulama/arama`,
+    {
+      aksiyonId: "200",
+      cinsiyet: gender,
+      mhrsHekimId: -1,
+      mhrsIlId: cityPlate,
+      mhrsIlceId: districtId,
+      mhrsKlinikId: clinicId,
+      mhrsKurumId: -1,
+      muayeneYeriId: -1,
+      tumRandevular: false,
+      ekRandevu: true,
+      randevuZamaniList: [],
+      baslangicZamani: startTime,
+      bitisZamani: endTime,
+    },
+    authConfig(token)
   );
   return response.data.data;
 }
@@ -352,35 +347,26 @@ export async function searchAppointments(
 export async function searchDoctors(
   token: string,
   cityPlate: number,
-  gender: string,
+  gender: Gender,
   clinicId: number,
   institutionId: number,
   doctorId: number
 ): Promise<DoctorData[]> {
-  const data = JSON.stringify({
-    aksiyonId: 200,
-    mhrsHekimId: doctorId,
-    mhrsIlId: cityPlate,
-    mhrsKlinikId: clinicId,
-    mhrsKurumId: institutionId,
-    muayeneYeriId: -1,
-    cinsiyet: gender,
-    tumRandevular: false,
-    ekRandevu: true,
-    randevuZamaniList: [],
-  });
-
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.post<{ data: DoctorData[] }>(
-    "https://prd.mhrs.gov.tr/api/kurum-rss/randevu/slot-sorgulama/slot",
-    data,
-    config
+    `${API_BASE_URL}/kurum-rss/randevu/slot-sorgulama/slot`,
+    {
+      aksiyonId: 200,
+      mhrsHekimId: doctorId,
+      mhrsIlId: cityPlate,
+      mhrsKlinikId: clinicId,
+      mhrsKurumId: institutionId,
+      muayeneYeriId: -1,
+      cinsiyet: gender,
+      tumRandevular: false,
+      ekRandevu: true,
+      randevuZamaniList: [],
+    },
+    authConfig(token)
   );
   return response.data.data;
 }
@@ -392,26 +378,17 @@ export async function bookAppointment(
   startTime: string,
   endTime: string
 ): Promise<AppointmentResponse> {
-  const data = JSON.stringify({
-    fkSlotId: slotId,
-    fkCetvelId: scheduleId,
-    yenidogan: false,
-    baslangicZamani: startTime,
-    bitisZamani: endTime,
-    randevuNotu: "",
-  });
-
-  const config = {
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: token,
-    },
-  };
-
   const response = await axios.post<{ data: AppointmentResponse }>(
-    "https://prd.mhrs.gov.tr/api/kurum/randevu/randevu-ekle",
-    data,
-    config
+    `${API_BASE_URL}/kurum/randevu/randevu-ekle`,
+    {
+      fkSlotId: slotId,
+      fkCetvelId: scheduleId,
+      yenidogan: false,
+      baslangicZamani: startTime,
+      bitisZamani: endTime,
+      randevuNotu: "",
+    },
+    authConfig(token)
   );
   return response.data.data;
 }

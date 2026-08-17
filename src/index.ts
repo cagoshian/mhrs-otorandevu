@@ -1,7 +1,7 @@
 import moment from "moment";
 import "moment/locale/tr";
 import * as api from "./api";
-import { getEnvOrPrompt, getEnvOrPromptWithRetry, parseDate, validateNumberInRange, isDebugMode } from "./config";
+import { getEnvOrPrompt, getEnvOrPromptWithRetry, parseDate, validateGender, validateNumberInRange, isDebugMode } from "./config";
 import { displayHospitals, displayDoctorsWithAvailability } from "./display";
 import { checkAndBook } from "./booking";
 import type { District } from "./api";
@@ -48,37 +48,27 @@ async function main() {
     }
     console.log(`Seçilen il: ${city.value} plaka kodlu ${city.text}`);
 
-    // Get district
-    let district: District | "f";
-    const districtInput = getEnvOrPrompt(
+    // Get district once, with retry support for both prompts and environment values.
+    const districts = await api.getDistricts(token, city.value);
+    const district = getEnvOrPromptWithRetry(
       "DISTRICT",
-      "Randevu istediğiniz ilçenin adı (fark etmez için F): "
+      "Randevu istediğiniz ilçenin adı (fark etmez için F): ",
+      (input) => {
+        if (api.simplifyString(input) === "f") return "f" as const;
+        const found = districts.find((a) =>
+          api.simplifyString(a.text).includes(api.simplifyString(input))
+        );
+        return found || null;
+      },
+      "Belirtilen ilçe bulunamadı"
     );
 
-    if (api.simplifyString(districtInput) !== "f") {
-      const districts = await api.getDistricts(token, city.value);
-      const foundDistrict = getEnvOrPromptWithRetry(
-        "DISTRICT",
-        "Randevu istediğiniz ilçenin adı (fark etmez için F): ",
-        (input) => {
-          if (api.simplifyString(input) === "f") return "f" as const;
-          const found = districts.find((a) =>
-            api.simplifyString(a.text).includes(api.simplifyString(input))
-          );
-          return found || null;
-        },
-        "Belirtilen ilçe bulunamadı"
-      );
-
-      if (!foundDistrict) {
-        process.exit(0);
-      }
-      district = foundDistrict;
-      if (district !== "f") {
-        console.log(`Seçilen ilçe: ${district.value} ID'li ${district.text}`);
-      }
+    if (!district) {
+      process.exit(0);
+    }
+    if (district !== "f") {
+      console.log(`Seçilen ilçe: ${district.value} ID'li ${district.text}`);
     } else {
-      district = "f";
       console.log("Seçilen ilçe: Fark etmez");
     }
 
@@ -106,6 +96,56 @@ async function main() {
       process.exit(0);
     }
     console.log(`Seçilen klinik: ${clinic.value} ID'li ${clinic.text}`);
+
+    const gender = getEnvOrPromptWithRetry(
+      "GENDER",
+      "İstediğiniz cinsiyet (E=Erkek, K=Kadın, F=Fark etmez; boş=F): ",
+      validateGender,
+      "Geçersiz cinsiyet. E, K, F veya boş bırakın."
+    );
+
+    if (!gender) {
+      process.exit(0);
+    }
+    console.log(
+      `Seçilen cinsiyet: ${gender === "E" ? "Erkek" : gender === "K" ? "Kadın" : "Fark etmez"}`
+    );
+
+    // Date selection comes before doctor availability so the displayed flags use the selected range.
+    console.log("\n📅 Tarih seçimi:");
+    console.log("   - 'bugün' veya 'today' = bugün");
+    console.log("   - '+N' = N gün sonra (örn: +15)");
+    console.log("   - 'DD.MM.YYYY' = belirli tarih\n");
+
+    const startDate = getEnvOrPromptWithRetry(
+      "START_DATE",
+      "Başlangıç tarihi (varsayılan: bugün): ",
+      (input) => {
+        if (!input || input.trim() === "") return moment().format("YYYY-MM-DD HH:mm:ss");
+        return parseDate(input, false);
+      },
+      "Geçersiz tarih formatı"
+    );
+
+    if (!startDate) {
+      process.exit(0);
+    }
+
+    const endDate = getEnvOrPromptWithRetry(
+      "END_DATE",
+      "Bitiş tarihi (varsayılan: +15 gün): ",
+      (input) => {
+        if (!input || input.trim() === "") return moment().add(15, "days").format("YYYY-MM-DD HH:mm:ss");
+        return parseDate(input, true);
+      },
+      "Geçersiz tarih formatı"
+    );
+
+    if (!endDate) {
+      process.exit(0);
+    }
+
+    console.log(`📆 Arama aralığı: ${moment(startDate).format("DD.MM.YYYY")} - ${moment(endDate).format("DD.MM.YYYY")}`);
 
     // Get hospitals for the clinic
     console.log("\n🏥 Hastaneler getiriliyor...\n");
@@ -147,14 +187,11 @@ async function main() {
 
         if (doctors.length > 0) {
           // Check availability
-          const startDate = moment().format("YYYY-MM-DD HH:mm:ss");
-          const endDate = moment().add(15, "days").format("YYYY-MM-DD HH:mm:ss");
-
           const appointmentsCheck = await api.searchAppointments(
             token,
             city.value,
             district === "f" ? -1 : district.value,
-            "F",
+            gender,
             clinic.value,
             startDate,
             endDate
@@ -197,42 +234,6 @@ async function main() {
       }
     }
 
-    // Date selection
-    console.log("\n📅 Tarih seçimi:");
-    console.log("   - 'bugün' veya 'today' = bugün");
-    console.log("   - '+N' = N gün sonra (örn: +15)");
-    console.log("   - 'DD.MM.YYYY' = belirli tarih\n");
-
-    const startDate = getEnvOrPromptWithRetry(
-      "START_DATE",
-      "Başlangıç tarihi (varsayılan: bugün): ",
-      (input) => {
-        if (!input || input.trim() === "") return moment().format("YYYY-MM-DD HH:mm:ss");
-        return parseDate(input, false);
-      },
-      "Geçersiz tarih formatı"
-    );
-
-    if (!startDate) {
-      process.exit(0);
-    }
-
-    const endDate = getEnvOrPromptWithRetry(
-      "END_DATE",
-      "Bitiş tarihi (varsayılan: +15 gün): ",
-      (input) => {
-        if (!input || input.trim() === "") return moment().add(15, "days").format("YYYY-MM-DD HH:mm:ss");
-        return parseDate(input, true);
-      },
-      "Geçersiz tarih formatı"
-    );
-
-    if (!endDate) {
-      process.exit(0);
-    }
-
-    console.log(`📆 Arama aralığı: ${moment(startDate).format("DD.MM.YYYY")} - ${moment(endDate).format("DD.MM.YYYY")}`);
-
     // Check interval
     const intervalMinutes = getEnvOrPromptWithRetry(
       "CHECK_INTERVAL",
@@ -253,6 +254,7 @@ async function main() {
         token,
         city,
         district,
+        gender,
         clinic,
         startDate,
         endDate,
