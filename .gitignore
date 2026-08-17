@@ -1,2 +1,6 @@
 /node_modules
 /pnpm-lock.yaml
+bun.lock
+.env
+/logs
+.DS_Store
